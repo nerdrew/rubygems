@@ -351,6 +351,169 @@ RSpec.describe "bundle install with gems on multiple sources" do
       end
     end
 
+    context "with nested source blocks" do
+      context "when a gem in an inner source has an indirect dependency only in the enclosing source" do
+        before do
+          build_repo2 # default source, does not have the dependency
+
+          build_repo3 do
+            build_gem "outer_dep", "1.0.0"
+          end
+
+          build_repo4 do
+            build_gem "needs_outer_dep", "1.0.1" do |s|
+              s.add_dependency "outer_dep"
+            end
+          end
+
+          gemfile <<-G
+            source "https://gem.repo2"
+
+            source "https://gem.repo3" do
+              source "https://gem.repo4" do
+                gem "needs_outer_dep"
+              end
+            end
+          G
+        end
+
+        it "resolves the dependency from the enclosing source" do
+          bundle :install, artifice: "compact_index"
+          expect(err).not_to include("Warning")
+          expect(the_bundle).to include_gems("needs_outer_dep 1.0.1", source: "remote4")
+          expect(the_bundle).to include_gems("outer_dep 1.0.0", source: "remote3")
+        end
+      end
+
+      context "when an indirect dependency is in both an inner and its enclosing source" do
+        before do
+          build_repo2 # default source
+
+          build_repo3 do
+            build_gem "outer_gem", "1.0.0" do |s|
+              s.add_dependency "shared_dep"
+            end
+
+            # The enclosing copy is sabotaged so we can prove the inner one wins.
+            build_gem "shared_dep", "1.0.0" do |s|
+              s.write "lib/shared_dep.rb", "SHARED_DEP = 'FAIL'"
+            end
+          end
+
+          build_repo4 do
+            build_gem "inner_gem", "1.0.0" do |s|
+              s.add_dependency "shared_dep"
+            end
+
+            build_gem "shared_dep", "1.0.0"
+          end
+
+          gemfile <<-G
+            source "https://gem.repo2"
+
+            source "https://gem.repo3" do
+              gem "outer_gem"
+
+              source "https://gem.repo4" do
+                gem "inner_gem"
+              end
+            end
+          G
+        end
+
+        it "resolves the shared dependency from the innermost source without warning or error" do
+          bundle :install, artifice: "compact_index"
+          expect(err).not_to include("Warning")
+          expect(err).not_to include("found in multiple")
+          expect(the_bundle).to include_gems("inner_gem 1.0.0", source: "remote4")
+          expect(the_bundle).to include_gems("outer_gem 1.0.0", source: "remote3")
+          expect(the_bundle).to include_gems("shared_dep 1.0.0", source: "remote4")
+          # The enclosing (repo3) copy is sabotaged to define SHARED_DEP = 'FAIL',
+          # so loading the real inner copy proves the innermost source won.
+          expect(run("require 'shared_dep'; puts SHARED_DEP")).to eq("1.0.0")
+        end
+      end
+
+      context "when unrelated sibling sources both contain the same indirect dependency" do
+        before do
+          build_repo2 # default source
+
+          build_repo3 do
+            build_gem "left_gem", "1.0.0" do |s|
+              s.add_dependency "shared_dep"
+            end
+
+            build_gem "shared_dep", "1.0.0"
+          end
+
+          build_repo4 do
+            build_gem "right_gem", "1.0.0" do |s|
+              s.add_dependency "shared_dep"
+            end
+
+            build_gem "shared_dep", "1.0.0"
+          end
+
+          gemfile <<-G
+            source "https://gem.repo2"
+
+            source "https://gem.repo3" do
+              gem "left_gem"
+            end
+
+            source "https://gem.repo4" do
+              gem "right_gem"
+            end
+          G
+        end
+
+        it "still raises about the ambiguous source" do
+          bundle :install, artifice: "compact_index", raise_on_error: false
+          expect(err).to include("The gem 'shared_dep' was found in multiple relevant sources.")
+        end
+      end
+
+      context "with a path source nested deepest, mixing source types across the chain" do
+        before do
+          build_repo2 # default source
+
+          build_repo3 do
+            build_gem "outer_dep", "1.0.0"
+          end
+
+          build_repo4 do
+            build_gem "middle_dep", "1.0.1" do |s|
+              s.add_dependency "outer_dep"
+            end
+          end
+
+          build_lib "leaf_gem", "1.0.0", path: lib_path("leaf_gem") do |s|
+            s.add_dependency "middle_dep"
+          end
+
+          gemfile <<-G
+            source "https://gem.repo2"
+
+            source "https://gem.repo3" do
+              source "https://gem.repo4" do
+                path "#{lib_path("leaf_gem")}" do
+                  gem "leaf_gem"
+                end
+              end
+            end
+          G
+        end
+
+        it "walks the chain so each transitive dependency comes from its nearest enclosing source" do
+          bundle :install, artifice: "compact_index"
+          expect(err).not_to include("Warning")
+          expect(the_bundle).to include_gems("leaf_gem 1.0.0", source: "path@#{lib_path("leaf_gem")}")
+          expect(the_bundle).to include_gems("middle_dep 1.0.1", source: "remote4")
+          expect(the_bundle).to include_gems("outer_dep 1.0.0", source: "remote3")
+        end
+      end
+    end
+
     context "when a top-level gem has an indirect dependency present in the default source, but with a different version from the one resolved" do
       before do
         build_lib "activesupport", "7.0.0.alpha", path: lib_path("rails/activesupport")

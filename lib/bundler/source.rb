@@ -8,8 +8,15 @@ module Bundler
     autoload :Path,     File.expand_path("source/path", __dir__)
     autoload :Rubygems, File.expand_path("source/rubygems", __dir__)
     autoload :RubygemsAggregate, File.expand_path("source/rubygems_aggregate", __dir__)
+    autoload :ScopedChain, File.expand_path("source/scoped_chain", __dir__)
 
     attr_accessor :dependency_names
+
+    # When this source is declared inside an enclosing `source`/`path`/`git`
+    # block in the Gemfile, +parent+ points at that enclosing source. It is used
+    # to build an inner->outer fallback chain when resolving gems (and their
+    # transitive dependencies) declared in nested source blocks.
+    attr_accessor :parent
 
     attr_reader :checksum_store
 

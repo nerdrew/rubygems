@@ -444,6 +444,10 @@ module Bundler
     def with_source(source)
       old_source = @source
       if block_given?
+        # Record the enclosing source so nested source blocks form an
+        # inner->outer fallback chain. Guard with `||=` because SourceList
+        # de-duplicates repeated sources into a single object.
+        source.parent ||= old_source if old_source
         @source = source
         yield
       end
